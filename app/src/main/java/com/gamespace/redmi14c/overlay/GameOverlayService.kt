@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.util.DisplayMetrics
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -24,6 +25,7 @@ import android.widget.Toast
 import com.gamespace.redmi14c.MainActivity
 import com.gamespace.redmi14c.R
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class GameOverlayService : Service() {
 
@@ -48,7 +50,11 @@ class GameOverlayService : Service() {
 
         try {
             startAsForegroundService()
-            if (handleView == null && panelView == null) showHandle()
+            if (handleView == null && panelView == null && !showHandle()) {
+                getSharedPreferences(PREFS_OVERLAY, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, false).apply()
+                stopSelf()
+                return START_NOT_STICKY
+            }
             getSharedPreferences(PREFS_OVERLAY, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, true).apply()
         } catch (exception: Exception) {
             Toast.makeText(this, "Gaming Space không thể tạo cửa sổ nổi: ${exception.localizedMessage ?: "lỗi hệ thống"}", Toast.LENGTH_LONG).show()
@@ -96,8 +102,10 @@ class GameOverlayService : Service() {
         }
     }
 
-    private fun showHandle() {
-        if (handleView != null) return
+    private fun showHandle(): Boolean {
+        if (handleView != null) return true
+        if (!Settings.canDrawOverlays(this)) return false
+
         val handle = TextView(this).apply {
             text = "G\n•"
             textSize = 18f
@@ -121,9 +129,32 @@ class GameOverlayService : Service() {
         }
         handle.setOnClickListener { showPanel() }
         handle.setOnTouchListener(createHandleTouchListener(params))
-        windowManager.addView(handle, params)
-        handleView = handle
-        handleParams = params
+        return try {
+            windowManager.addView(handle, params)
+            handleView = handle
+            handleParams = params
+            true
+        } catch (exception: Exception) {
+            handleView = null
+            handleParams = null
+            Toast.makeText(
+                this,
+                "Không thể hiển thị tay nắm Gaming Space: ${exception.localizedMessage ?: "lỗi cửa sổ nổi"}",
+                Toast.LENGTH_LONG
+            ).show()
+            false
+        }
+    }
+
+    private fun clampHandlePosition(params: WindowManager.LayoutParams) {
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+
+        val maxX = (metrics.widthPixels - params.width).coerceAtLeast(0)
+        val verticalRange = ((metrics.heightPixels - params.height) / 2).coerceAtLeast(0)
+        params.x = params.x.coerceIn(0, maxX)
+        params.y = params.y.coerceIn(-verticalRange, verticalRange)
     }
 
     private fun createHandleTouchListener(params: WindowManager.LayoutParams): View.OnTouchListener {
@@ -143,8 +174,9 @@ class GameOverlayService : Service() {
                     val dy = event.rawY - downY
                     if (abs(dx) > dp(5) || abs(dy) > dp(5)) moved = true
                     if (moved) {
-                        params.x = (params.x - dx).toInt().coerceAtLeast(0)
-                        params.y = (params.y + dy).toInt()
+                        params.x = (params.x - dx).roundToInt()
+                        params.y = (params.y + dy).roundToInt()
+                        clampHandlePosition(params)
                         try {
                             windowManager.updateViewLayout(view, params)
                         } catch (_: Exception) {
@@ -241,13 +273,13 @@ class GameOverlayService : Service() {
             panelParams = params
         } catch (exception: Exception) {
             Toast.makeText(this, "Không thể mở Game Dock: ${exception.localizedMessage ?: "lỗi cửa sổ nổi"}", Toast.LENGTH_LONG).show()
-            showHandle()
+            if (!showHandle()) stopSelf()
         }
     }
 
     private fun collapsePanel() {
         removePanel()
-        showHandle()
+        if (!showHandle()) stopSelf()
     }
 
     private fun removeHandle() {
