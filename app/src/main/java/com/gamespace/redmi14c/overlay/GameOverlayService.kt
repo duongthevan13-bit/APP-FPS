@@ -9,11 +9,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.util.DisplayMetrics
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -23,9 +24,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.gamespace.redmi14c.MainActivity
+import com.gamespace.redmi14c.PerformanceMonitor
 import com.gamespace.redmi14c.R
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 class GameOverlayService : Service() {
 
@@ -34,6 +35,19 @@ class GameOverlayService : Service() {
     private var panelView: LinearLayout? = null
     private var handleParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
+    private var performanceStatus: TextView? = null
+    private var performanceMonitor: PerformanceMonitor? = null
+    private val performanceHandler = Handler(Looper.getMainLooper())
+    private val performanceUpdate = object : Runnable {
+        override fun run() {
+            val target = performanceStatus ?: return
+            val snapshot = performanceMonitor?.readSnapshot() ?: return
+            val cpu = snapshot.cpuPercent?.let { "$it%" } ?: "--"
+            val battery = snapshot.batteryTemperatureC?.let { String.format(java.util.Locale.getDefault(), "%.1f°C", it) } ?: "--"
+            target.text = "RAM ${snapshot.usedRamMb}/${snapshot.totalRamMb} MB   CPU $cpu   Pin $battery\nNhiệt: ${snapshot.thermalStatus}"
+            performanceHandler.postDelayed(this, PERFORMANCE_REFRESH_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -50,11 +64,7 @@ class GameOverlayService : Service() {
 
         try {
             startAsForegroundService()
-            if (handleView == null && panelView == null && !showHandle()) {
-                getSharedPreferences(PREFS_OVERLAY, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, false).apply()
-                stopSelf()
-                return START_NOT_STICKY
-            }
+            if (handleView == null && panelView == null) showHandle()
             getSharedPreferences(PREFS_OVERLAY, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, true).apply()
         } catch (exception: Exception) {
             Toast.makeText(this, "Gaming Space không thể tạo cửa sổ nổi: ${exception.localizedMessage ?: "lỗi hệ thống"}", Toast.LENGTH_LONG).show()
@@ -102,10 +112,8 @@ class GameOverlayService : Service() {
         }
     }
 
-    private fun showHandle(): Boolean {
-        if (handleView != null) return true
-        if (!Settings.canDrawOverlays(this)) return false
-
+    private fun showHandle() {
+        if (handleView != null) return
         val handle = TextView(this).apply {
             text = "G\n•"
             textSize = 18f
@@ -129,32 +137,9 @@ class GameOverlayService : Service() {
         }
         handle.setOnClickListener { showPanel() }
         handle.setOnTouchListener(createHandleTouchListener(params))
-        return try {
-            windowManager.addView(handle, params)
-            handleView = handle
-            handleParams = params
-            true
-        } catch (exception: Exception) {
-            handleView = null
-            handleParams = null
-            Toast.makeText(
-                this,
-                "Không thể hiển thị tay nắm Gaming Space: ${exception.localizedMessage ?: "lỗi cửa sổ nổi"}",
-                Toast.LENGTH_LONG
-            ).show()
-            false
-        }
-    }
-
-    private fun clampHandlePosition(params: WindowManager.LayoutParams) {
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(metrics)
-
-        val maxX = (metrics.widthPixels - params.width).coerceAtLeast(0)
-        val verticalRange = ((metrics.heightPixels - params.height) / 2).coerceAtLeast(0)
-        params.x = params.x.coerceIn(0, maxX)
-        params.y = params.y.coerceIn(-verticalRange, verticalRange)
+        windowManager.addView(handle, params)
+        handleView = handle
+        handleParams = params
     }
 
     private fun createHandleTouchListener(params: WindowManager.LayoutParams): View.OnTouchListener {
@@ -174,9 +159,8 @@ class GameOverlayService : Service() {
                     val dy = event.rawY - downY
                     if (abs(dx) > dp(5) || abs(dy) > dp(5)) moved = true
                     if (moved) {
-                        params.x = (params.x - dx).roundToInt()
-                        params.y = (params.y + dy).roundToInt()
-                        clampHandlePosition(params)
+                        params.x = (params.x - dx).toInt().coerceAtLeast(0)
+                        params.y = (params.y + dy).toInt()
                         try {
                             windowManager.updateViewLayout(view, params)
                         } catch (_: Exception) {
@@ -230,6 +214,11 @@ class GameOverlayService : Service() {
         panel.addView(label("Chạm tay nắm ở cạnh màn hình để mở lại bảng này.", 11, MUTED).apply {
             setPadding(0, 0, 0, dp(12))
         })
+        val liveMetrics = label("Đang đọc hiệu năng...", 10, GREEN, true).apply {
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = rounded(PANEL_ALT, STROKE, 12)
+        }
+        panel.addView(liveMetrics, spacedParams(2))
 
         panel.addView(panelButton("MỞ GAMING SPACE") {
             val intent = Intent(this, MainActivity::class.java).apply {
@@ -271,15 +260,19 @@ class GameOverlayService : Service() {
             windowManager.addView(panel, params)
             panelView = panel
             panelParams = params
+            performanceStatus = liveMetrics
+            performanceMonitor = PerformanceMonitor(this)
+            performanceHandler.removeCallbacks(performanceUpdate)
+            performanceHandler.post(performanceUpdate)
         } catch (exception: Exception) {
             Toast.makeText(this, "Không thể mở Game Dock: ${exception.localizedMessage ?: "lỗi cửa sổ nổi"}", Toast.LENGTH_LONG).show()
-            if (!showHandle()) stopSelf()
+            showHandle()
         }
     }
 
     private fun collapsePanel() {
         removePanel()
-        if (!showHandle()) stopSelf()
+        showHandle()
     }
 
     private fun removeHandle() {
@@ -294,6 +287,9 @@ class GameOverlayService : Service() {
     }
 
     private fun removePanel() {
+        performanceHandler.removeCallbacks(performanceUpdate)
+        performanceStatus = null
+        performanceMonitor = null
         val view = panelView ?: return
         try {
             windowManager.removeView(view)
@@ -375,6 +371,7 @@ class GameOverlayService : Service() {
 
         private const val CHANNEL_ID = "gaming_space_overlay_channel"
         private const val NOTIFICATION_ID = 4101
+        private const val PERFORMANCE_REFRESH_MS = 1_000L
 
         private const val RED = 0xFFFF3048.toInt()
         private const val WHITE = 0xFFF5F6F8.toInt()
