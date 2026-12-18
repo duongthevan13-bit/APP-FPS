@@ -2,6 +2,8 @@ package com.gamespace.redmi14c
 
 import android.Manifest
 import android.app.Activity
+import android.os.Handler
+import android.os.Looper
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -40,20 +42,43 @@ class MainActivity : Activity() {
     private lateinit var rootContent: LinearLayout
     private lateinit var overlayStatus: TextView
     private var pendingOverlayStart = false
+    private lateinit var performanceMonitor: PerformanceMonitor
+    private lateinit var ramValue: TextView
+    private lateinit var cpuValue: TextView
+    private lateinit var temperatureValue: TextView
+    private lateinit var thermalValue: TextView
+    private lateinit var modeDescription: TextView
+    private val performanceHandler = Handler(Looper.getMainLooper())
+    private val performanceUpdate = object : Runnable {
+        override fun run() {
+            if (::performanceMonitor.isInitialized && ::ramValue.isInitialized) {
+                updatePerformanceViews()
+                performanceHandler.postDelayed(this, PERFORMANCE_REFRESH_MS)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         selectedPackages = loadSelectedPackages()
+        performanceMonitor = PerformanceMonitor(this)
         buildScreen()
     }
 
     override fun onResume() {
         super.onResume()
+        performanceHandler.removeCallbacks(performanceUpdate)
+        performanceHandler.post(performanceUpdate)
         if (::overlayStatus.isInitialized) updateOverlayStatus()
         if (pendingOverlayStart && Settings.canDrawOverlays(this)) {
             pendingOverlayStart = false
             continueOverlayStart()
         }
+    }
+
+    override fun onPause() {
+        performanceHandler.removeCallbacks(performanceUpdate)
+        super.onPause()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -195,22 +220,98 @@ class MainActivity : Activity() {
         overlayCard.addView(permissionButton, topMargin(9))
         rootContent.addView(overlayCard, topMargin(8))
 
-        addSectionTitle("SAFE BY DESIGN", "Giới hạn của Phần 1")
+        addSectionTitle("LIVE MONITOR", "Theo dõi hiệu năng")
+        val monitorCard = card().apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(15), dp(15), dp(15), dp(15))
+        }
+        val metricRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val ramColumn = metricColumn("RAM", "Đang đọc...")
+        ramValue = ramColumn.second
+        metricRow.addView(ramColumn.first, LinearLayout.LayoutParams(0, -2, 1f))
+        val cpuColumn = metricColumn("CPU", "Đang đọc...")
+        cpuValue = cpuColumn.second
+        metricRow.addView(cpuColumn.first, LinearLayout.LayoutParams(0, -2, 1f))
+        val tempColumn = metricColumn("PIN", "Đang đọc...")
+        temperatureValue = tempColumn.second
+        metricRow.addView(tempColumn.first, LinearLayout.LayoutParams(0, -2, 1f))
+        monitorCard.addView(metricRow)
+        thermalValue = text("Trạng thái nhiệt: đang đọc...", 11, MUTED).apply {
+            setPadding(0, dp(12), 0, dp(12))
+        }
+        monitorCard.addView(thermalValue)
+        monitorCard.addView(text("CHẾ ĐỘ SỬ DỤNG", 10, RED, true).apply {
+            setPadding(0, dp(4), 0, dp(8))
+        })
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        listOf("Tiết kiệm", "Cân bằng", "Hiệu năng").forEach { mode ->
+            val modeButton = actionButton(mode, filled = false).apply {
+                setOnClickListener {
+                    getSharedPreferences(PERFORMANCE_PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_PERFORMANCE_MODE, mode).apply()
+                    updatePerformanceMode()
+                }
+            }
+            modeRow.addView(modeButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                if (mode != "Tiết kiệm") marginStart = dp(5)
+            })
+        }
+        monitorCard.addView(modeRow)
+        modeDescription = text("", 11, MUTED).apply { setPadding(0, dp(9), 0, 0) }
+        monitorCard.addView(modeDescription)
+        rootContent.addView(monitorCard, topMargin(8))
+        updatePerformanceMode()
+
+        addSectionTitle("SAFE BY DESIGN", "Giới hạn giám sát")
         val safety = card().apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(15), dp(15), dp(15), dp(15))
         }
-        safety.addView(text("Không sửa dữ liệu game", 14, WHITE, true))
-        safety.addView(text("Không macro, không tự động chạm, không can thiệp bộ nhớ hoặc anti-cheat. Phần 1 chỉ cung cấp danh sách game và menu nổi.", 12, MUTED).apply {
+        safety.addView(text("Chỉ đọc chỉ số hệ thống", 14, WHITE, true))
+        safety.addView(text("CPU là mức sử dụng toàn hệ thống; nhiệt độ là nhiệt độ pin nếu Android cung cấp. FPS chính xác không khả dụng qua API công khai thông thường. Các chế độ chỉ lưu lựa chọn hồ sơ, không tự ép xung CPU/GPU hay thay đổi governor.", 12, MUTED).apply {
             setPadding(0, dp(5), 0, 0)
         })
         rootContent.addView(safety)
 
-        rootContent.addView(text("GAMING SPACE  •  PART 1  •  v0.1.0", 10, MUTED, true).apply {
+        rootContent.addView(text("GAMING SPACE  •  PART 2  •  v0.2.0", 10, MUTED, true).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(24), 0, 0)
         })
         updateOverlayStatus()
+    }
+    private fun metricColumn(title: String, initialValue: String): Pair<LinearLayout, TextView> {
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(text(title, 9, MUTED, true))
+        val value = text(initialValue, 15, WHITE, true).apply { setPadding(0, dp(4), 0, 0) }
+        column.addView(value)
+        return column to value
+    }
+
+    private fun updatePerformanceViews() {
+        val snapshot = performanceMonitor.readSnapshot()
+        ramValue.text = if (snapshot.totalRamMb > 0) {
+            "${snapshot.usedRamMb}/${snapshot.totalRamMb} MB"
+        } else "N/A"
+        cpuValue.text = snapshot.cpuPercent?.let { "$it%" } ?: "Đang lấy mẫu"
+        temperatureValue.text = snapshot.batteryTemperatureC?.let { String.format(Locale.getDefault(), "%.1f°C", it) } ?: "N/A"
+        thermalValue.text = "Trạng thái nhiệt: ${snapshot.thermalStatus}"
+    }
+
+    private fun updatePerformanceMode() {
+        if (!::modeDescription.isInitialized) return
+        val mode = getSharedPreferences(PERFORMANCE_PREFS, MODE_PRIVATE)
+            .getString(KEY_PERFORMANCE_MODE, "Cân bằng") ?: "Cân bằng"
+        modeDescription.text = when (mode) {
+            "Tiết kiệm" -> "Ưu tiên giảm tiêu thụ điện. Đây là hồ sơ lựa chọn trong ứng dụng, không tự thay đổi giới hạn hệ thống."
+            "Hiệu năng" -> "Ưu tiên theo dõi khi chơi game. Không ép xung hoặc vô hiệu hóa cơ chế bảo vệ nhiệt."
+            else -> "Cân bằng giữa theo dõi và mức tiêu thụ tài nguyên của Gaming Space."
+        }
     }
 
     private fun addSectionTitle(kicker: String, title: String) {
@@ -234,7 +335,7 @@ class MainActivity : Activity() {
             setImageDrawable(app.icon)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-                row.addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)))
+        row.addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)))
         val info = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), 0, dp(8), 0)
@@ -453,6 +554,9 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PREFS_GAMES = "gaming_space_games"
+        private const val PERFORMANCE_PREFS = "gaming_space_performance"
+        private const val KEY_PERFORMANCE_MODE = "performance_mode"
+        private const val PERFORMANCE_REFRESH_MS = 1_000L
         private const val KEY_SELECTED_PACKAGES = "selected_packages"
         private const val REQUEST_OVERLAY = 201
         private const val REQUEST_NOTIFICATIONS = 202
