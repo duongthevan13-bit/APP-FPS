@@ -15,11 +15,13 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Chronometer
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -37,6 +39,7 @@ class GameOverlayService : Service() {
     private var panelParams: WindowManager.LayoutParams? = null
     private var performanceStatus: TextView? = null
     private var performanceMonitor: PerformanceMonitor? = null
+    private var serviceStartedAt = 0L
     private val performanceHandler = Handler(Looper.getMainLooper())
     private val performanceUpdate = object : Runnable {
         override fun run() {
@@ -52,6 +55,7 @@ class GameOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        serviceStartedAt = SystemClock.elapsedRealtime()
         createNotificationChannel()
     }
 
@@ -132,8 +136,9 @@ class GameOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            x = dp(5)
-            y = 0
+            val savedPosition = getSharedPreferences(PREFS_OVERLAY, MODE_PRIVATE)
+            x = savedPosition.getInt(KEY_HANDLE_X, dp(5)).coerceAtLeast(0)
+            y = savedPosition.getInt(KEY_HANDLE_Y, 0)
         }
         handle.setOnClickListener { showPanel() }
         handle.setOnTouchListener(createHandleTouchListener(params))
@@ -160,7 +165,8 @@ class GameOverlayService : Service() {
                     if (abs(dx) > dp(5) || abs(dy) > dp(5)) moved = true
                     if (moved) {
                         params.x = (params.x - dx).toInt().coerceAtLeast(0)
-                        params.y = (params.y + dy).toInt()
+                        val maxY = (resources.displayMetrics.heightPixels - dp(112)).coerceAtLeast(0)
+                        params.y = (params.y + dy).toInt().coerceIn(-maxY, maxY)
                         try {
                             windowManager.updateViewLayout(view, params)
                         } catch (_: Exception) {
@@ -172,7 +178,12 @@ class GameOverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) {
+                    if (moved) {
+                        getSharedPreferences(PREFS_OVERLAY, MODE_PRIVATE).edit()
+                            .putInt(KEY_HANDLE_X, params.x)
+                            .putInt(KEY_HANDLE_Y, params.y)
+                            .apply()
+                    } else {
                         view.performClick()
                     }
                     true
@@ -204,7 +215,7 @@ class GameOverlayService : Service() {
         heading.addView(titleBlock, LinearLayout.LayoutParams(0, -2, 1f))
         heading.addView(label("LIVE", 10, GREEN, true).apply {
             setPadding(dp(9), dp(6), dp(9), dp(6))
-            background = rounded(PANEL_ALT, GREEN, 14)
+                        background = rounded(PANEL_ALT, GREEN, 14)
         })
         panel.addView(heading)
 
@@ -219,6 +230,34 @@ class GameOverlayService : Service() {
             background = rounded(PANEL_ALT, STROKE, 12)
         }
         panel.addView(liveMetrics, spacedParams(2))
+
+        panel.addView(label("THỜI GIAN MENU HOẠT ĐỘNG", 9, RED, true).apply {
+            setPadding(0, dp(12), 0, dp(5))
+        })
+        val sessionTimer = Chronometer(this).apply {
+            base = if (serviceStartedAt > 0L) serviceStartedAt else SystemClock.elapsedRealtime()
+            format = "Đã hoạt động: %s"
+            setTextColor(WHITE)
+            textSize = 13f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = rounded(PANEL_ALT, STROKE, 12)
+            start()
+        }
+        panel.addView(sessionTimer, spacedParams(2))
+
+        panel.addView(label("CÔNG CỤ NHANH", 9, RED, true).apply {
+            setPadding(0, dp(12), 0, dp(5))
+        })
+        panel.addView(panelButton("CÀI ĐẶT ÂM THANH") {
+            openSystemSettings(Settings.ACTION_SOUND_SETTINGS)
+        }, spacedParams(2))
+        panel.addView(panelButton("CÀI ĐẶT MÀN HÌNH") {
+            openSystemSettings(Settings.ACTION_DISPLAY_SETTINGS)
+        }, spacedParams(6))
+        panel.addView(panelButton("CÀI ĐẶT HỆ THỐNG") {
+            openSystemSettings(Settings.ACTION_SETTINGS)
+        }, spacedParams(6))
 
         panel.addView(panelButton("MỞ GAMING SPACE") {
             val intent = Intent(this, MainActivity::class.java).apply {
@@ -267,6 +306,14 @@ class GameOverlayService : Service() {
         } catch (exception: Exception) {
             Toast.makeText(this, "Không thể mở Game Dock: ${exception.localizedMessage ?: "lỗi cửa sổ nổi"}", Toast.LENGTH_LONG).show()
             showHandle()
+        }
+    }
+
+    private fun openSystemSettings(action: String) {
+        try {
+            startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Không mở được trang cài đặt này", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -368,6 +415,8 @@ class GameOverlayService : Service() {
     companion object {
         const val PREFS_OVERLAY = "gaming_space_overlay"
         const val KEY_ENABLED = "overlay_enabled"
+        private const val KEY_HANDLE_X = "handle_x"
+        private const val KEY_HANDLE_Y = "handle_y"
 
         private const val CHANNEL_ID = "gaming_space_overlay_channel"
         private const val NOTIFICATION_ID = 4101
